@@ -10,6 +10,11 @@ interface Props {
   onChange: (patch: { q?: string; field?: string; mode?: "text" | "json"; jsonFilter?: string }) => void;
 }
 
+const MODE_TABS: { value: "text" | "json"; label: string }[] = [
+  { value: "text", label: "Text" },
+  { value: "json", label: "Filter" },
+];
+
 export function SearchBar({ q, field, fields, mode, jsonFilter, onChange }: Props) {
   const [text, setText] = useState(q);
   const [jsonText, setJsonText] = useState(jsonFilter);
@@ -57,28 +62,20 @@ export function SearchBar({ q, field, fields, mode, jsonFilter, onChange }: Prop
       <div className="flex gap-2 items-start">
         {/* Mode tabs */}
         <div className="flex shrink-0 rounded-md border border-slate-200 bg-slate-50 p-0.5 gap-0.5">
-          <button
-            type="button"
-            onClick={() => { if (mode !== "text") onChange({ mode: "text" }); }}
-            className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
-              mode === "text"
-                ? "bg-white text-slate-900 shadow-sm"
-                : "text-slate-500 hover:text-slate-700"
-            }`}
-          >
-            Text
-          </button>
-          <button
-            type="button"
-            onClick={() => { if (mode !== "json") onChange({ mode: "json" }); }}
-            className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
-              mode === "json"
-                ? "bg-white text-slate-900 shadow-sm"
-                : "text-slate-500 hover:text-slate-700"
-            }`}
-          >
-            Filter
-          </button>
+          {MODE_TABS.map((tab) => (
+            <button
+              key={tab.value}
+              type="button"
+              onClick={() => { if (mode !== tab.value) onChange({ mode: tab.value }); }}
+              className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                mode === tab.value
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-500 hover:text-slate-700"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
 
         {mode === "text" ? (

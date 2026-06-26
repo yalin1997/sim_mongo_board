@@ -9,7 +9,6 @@ from contextvars import ContextVar
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.types import ASGIApp
 
 # Holds the current request id so log records can pick it up automatically.
 request_id_ctx: ContextVar[str] = ContextVar("request_id", default="-")
@@ -51,9 +50,6 @@ def configure_logging(level: str = "INFO") -> None:
 
 class RequestIdMiddleware(BaseHTTPMiddleware):
     """Assign each request an id, expose it on `request.state`, echo the header."""
-
-    def __init__(self, app: ASGIApp) -> None:
-        super().__init__(app)
 
     async def dispatch(self, request: Request, call_next):
         rid = request.headers.get(REQUEST_ID_HEADER) or uuid.uuid4().hex

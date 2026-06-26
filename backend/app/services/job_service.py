@@ -37,6 +37,24 @@ def serialize_doc(doc: dict[str, Any] | None) -> dict[str, Any] | None:
     return out
 
 
+def _page_response(
+    docs: list[dict[str, Any]],
+    *,
+    page: int,
+    page_size: int,
+    total: int,
+    estimated: bool,
+) -> dict[str, Any]:
+    """Build the standard paginated list payload."""
+    return {
+        "items": [serialize_doc(d) for d in docs],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "estimated": estimated,
+    }
+
+
 class JobService:
     """Coordinates the job repository, audit service, and safety settings."""
 
@@ -80,13 +98,9 @@ class JobService:
             skip=skip, limit=page_size, sort=[("job_id", 1)]
         )
         total = await self._repo.count(estimated=True)
-        return {
-            "items": [serialize_doc(d) for d in docs],
-            "page": page,
-            "page_size": page_size,
-            "total": total,
-            "estimated": True,
-        }
+        return _page_response(
+            docs, page=page, page_size=page_size, total=total, estimated=True
+        )
 
     # ------------------------------------------------------------------ search
     async def build_search_filter(
@@ -103,52 +117,42 @@ class JobService:
         if len(q) > MAX_QUERY_LENGTH:
             raise ValidationError("Search query is too long")
 
-        pattern = escape_regex(q)
-        regex = {"$regex": pattern, "$options": "i"}
+        regex = {"$regex": escape_regex(q), "$options": "i"}
+        schema = await self.get_schema()
 
         if field and field != "all":
-            schema = await self.get_schema()
             if field not in schema:
                 raise ValidationError(f"Unknown search field {field!r}")
             return {field: regex}
 
-        schema = await self.get_schema()
         if not schema:
             return {"job_id": regex}
         return {"$or": [{key: regex} for key in schema]}
 
-    async def search_jobs(
-        self, q: str, field: str | None, page: int, page_size: int
+    async def _search_page(
+        self, filter: dict[str, Any], page: int, page_size: int
     ) -> dict[str, Any]:
+        """Run a pre-built filter and return a paginated payload."""
         page, page_size = self._clamp_page(page, page_size)
-        filter = await self.build_search_filter(q, field)
         skip = (page - 1) * page_size
         docs = await self._repo.search(filter, skip=skip, limit=page_size)
         total = await self._repo.count(filter, estimated=False)
-        return {
-            "items": [serialize_doc(d) for d in docs],
-            "page": page,
-            "page_size": page_size,
-            "total": total,
-            "estimated": False,
-        }
+        return _page_response(
+            docs, page=page, page_size=page_size, total=total, estimated=False
+        )
+
+    async def search_jobs(
+        self, q: str, field: str | None, page: int, page_size: int
+    ) -> dict[str, Any]:
+        filter = await self.build_search_filter(q, field)
+        return await self._search_page(filter, page, page_size)
 
     # -------------------------------------------------------------- json filter
     async def filter_jobs(
         self, filter_obj: dict[str, Any], page: int, page_size: int
     ) -> dict[str, Any]:
-        page, page_size = self._clamp_page(page, page_size)
         validate_read_filter(filter_obj)
-        skip = (page - 1) * page_size
-        docs = await self._repo.search(filter_obj, skip=skip, limit=page_size)
-        total = await self._repo.count(filter_obj, estimated=False)
-        return {
-            "items": [serialize_doc(d) for d in docs],
-            "page": page,
-            "page_size": page_size,
-            "total": total,
-            "estimated": False,
-        }
+        return await self._search_page(filter_obj, page, page_size)
 
     # -------------------------------------------------------------------- read
     async def get_job(self, job_id: str) -> dict[str, Any]:

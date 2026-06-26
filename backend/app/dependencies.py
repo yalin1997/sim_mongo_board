@@ -22,7 +22,6 @@ def get_app_settings(request: Request) -> Settings:
 
 
 def get_job_service(
-    request: Request,
     connection: MongoDBConnection = Depends(get_connection),
     settings: Settings = Depends(get_app_settings),
 ) -> JobService:
