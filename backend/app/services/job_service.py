@@ -1,0 +1,211 @@
+"""JobService — business logic for browsing, searching, and editing jobs."""
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from app.core.config import Settings
+from app.core.errors import (
+    ConflictError,
+    NotFoundError,
+    ReadOnlyError,
+    ValidationError,
+)
+from app.repositories.job_repository import JobRepository
+from app.repositories.schema_utils import order_schema
+from app.security.mongo_guards import (
+    escape_regex,
+    reject_operator_keys,
+    strip_forbidden_keys,
+    validate_patch_keys,
+    validate_read_filter,
+)
+from app.services.audit_service import AuditService
+
+# Upper bound on the length of a search query (defence against huge regexes).
+MAX_QUERY_LENGTH = 200
+
+
+def serialize_doc(doc: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Make a Mongo document JSON-serialisable (ObjectId -> str)."""
+    if doc is None:
+        return None
+    out = dict(doc)
+    if "_id" in out:
+        out["_id"] = str(out["_id"])
+    out.setdefault("_version", 0)
+    return out
+
+
+class JobService:
+    """Coordinates the job repository, audit service, and safety settings."""
+
+    def __init__(
+        self,
+        repository: JobRepository,
+        audit_service: AuditService,
+        settings: Settings,
+    ):
+        self._repo = repository
+        self._audit = audit_service
+        self._settings = settings
+        self._schema_cache: tuple[float, list[str]] | None = None
+        self._schema_ttl = 30.0  # seconds
+
+    # ------------------------------------------------------------------ schema
+    async def get_schema(self, *, force: bool = False) -> list[str]:
+        """Return the sorted unique key list, ``job_id`` pinned first (cached)."""
+        now = time.monotonic()
+        if not force and self._schema_cache is not None:
+            ts, cached = self._schema_cache
+            if now - ts < self._schema_ttl:
+                return cached
+        keys = await self._repo.sample_schema(
+            self._settings.schema_sample_size, self._settings.schema_max_depth
+        )
+        ordered = order_schema(keys, pin_first="job_id")
+        self._schema_cache = (now, ordered)
+        return ordered
+
+    # ------------------------------------------------------------------- lists
+    def _clamp_page(self, page: int, page_size: int) -> tuple[int, int]:
+        page = max(1, page)
+        page_size = max(1, min(page_size, self._settings.max_page_size))
+        return page, page_size
+
+    async def list_jobs(self, page: int, page_size: int) -> dict[str, Any]:
+        page, page_size = self._clamp_page(page, page_size)
+        skip = (page - 1) * page_size
+        docs = await self._repo.find_all(
+            skip=skip, limit=page_size, sort=[("job_id", 1)]
+        )
+        total = await self._repo.count(estimated=True)
+        return {
+            "items": [serialize_doc(d) for d in docs],
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "estimated": True,
+        }
+
+    # ------------------------------------------------------------------ search
+    async def build_search_filter(
+        self, q: str, field: str | None
+    ) -> dict[str, Any]:
+        """Build a sanitised Mongo filter for a search query.
+
+        ``q`` is escaped so regex metacharacters are matched literally. When
+        ``field`` is ``None``/``"all"`` the filter is an ``$or`` of case-
+        insensitive regexes across all string-typed schema keys.
+        """
+        if q is None or not q.strip():
+            raise ValidationError("Search query must not be empty")
+        if len(q) > MAX_QUERY_LENGTH:
+            raise ValidationError("Search query is too long")
+
+        pattern = escape_regex(q)
+        regex = {"$regex": pattern, "$options": "i"}
+
+        if field and field != "all":
+            schema = await self.get_schema()
+            if field not in schema:
+                raise ValidationError(f"Unknown search field {field!r}")
+            return {field: regex}
+
+        schema = await self.get_schema()
+        if not schema:
+            return {"job_id": regex}
+        return {"$or": [{key: regex} for key in schema]}
+
+    async def search_jobs(
+        self, q: str, field: str | None, page: int, page_size: int
+    ) -> dict[str, Any]:
+        page, page_size = self._clamp_page(page, page_size)
+        filter = await self.build_search_filter(q, field)
+        skip = (page - 1) * page_size
+        docs = await self._repo.search(filter, skip=skip, limit=page_size)
+        total = await self._repo.count(filter, estimated=False)
+        return {
+            "items": [serialize_doc(d) for d in docs],
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "estimated": False,
+        }
+
+    # -------------------------------------------------------------- json filter
+    async def filter_jobs(
+        self, filter_obj: dict[str, Any], page: int, page_size: int
+    ) -> dict[str, Any]:
+        page, page_size = self._clamp_page(page, page_size)
+        validate_read_filter(filter_obj)
+        skip = (page - 1) * page_size
+        docs = await self._repo.search(filter_obj, skip=skip, limit=page_size)
+        total = await self._repo.count(filter_obj, estimated=False)
+        return {
+            "items": [serialize_doc(d) for d in docs],
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "estimated": False,
+        }
+
+    # -------------------------------------------------------------------- read
+    async def get_job(self, job_id: str) -> dict[str, Any]:
+        doc = await self._repo.get_by_job_id(job_id)
+        if doc is None:
+            raise NotFoundError(f"Job {job_id!r} not found")
+        return serialize_doc(doc)
+
+    # ------------------------------------------------------------------- write
+    async def update_job(
+        self,
+        job_id: str,
+        patch: dict[str, Any],
+        expected_version: int,
+        actor: str,
+    ) -> dict[str, Any]:
+        """Apply a guarded, optimistic-concurrency update and audit it."""
+        if self._settings.read_only:
+            raise ReadOnlyError("Service is in read-only mode; edits are disabled")
+
+        # 1. Sanitise the patch.
+        reject_operator_keys(patch)
+        patch = strip_forbidden_keys(patch)
+        if not patch:
+            raise ValidationError("Patch contains no writable fields")
+        schema = await self.get_schema()
+        validate_patch_keys(patch, set(schema))
+
+        # 2. Snapshot the "before" so we can audit the diff.
+        before = await self._repo.get_by_job_id(job_id)
+        if before is None:
+            raise NotFoundError(f"Job {job_id!r} not found")
+
+        # 3. Optimistic update.
+        updated = await self._repo.update(job_id, patch, expected_version)
+        if updated is None:
+            raise ConflictError(
+                "Job was modified since it was loaded; reload and retry"
+            )
+
+        # 4. Audit the change.
+        await self._audit.record(
+            job_id=job_id,
+            actor=actor,
+            before=serialize_doc(before),
+            after=serialize_doc(updated),
+        )
+        return serialize_doc(updated)
+
+    # ------------------------------------------------------------------- audit
+    async def get_history(self, job_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        rows = await self._audit.history(job_id, limit)
+        result = []
+        for row in rows:
+            row = dict(row)
+            row.pop("_id", None)
+            if "ts" in row and not isinstance(row["ts"], str):
+                row["ts"] = row["ts"].isoformat()
+            result.append(row)
+        return result
