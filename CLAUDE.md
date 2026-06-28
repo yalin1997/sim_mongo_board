@@ -58,7 +58,7 @@ Every document carries `_version`. Updates use `find_one_and_update({job_id, _ve
 ### Key safety invariants
 
 - `READ_ONLY=true` in `.env` blocks all writes (returns 403). **Edits are OFF by default.**
-- Update patches are validated by `reject_operator_keys` (no `$` or dotted keys) and `validate_patch_keys` (only schema keys allowed); `_id`, `job_id`, `_version` can never be written.
+- Update patches are validated by `reject_operator_keys` (no `$` or dotted keys) and `validate_patch_keys` (key must be in the discovered schema **or** present on the target document — the sampled schema is probabilistic, so a field that genuinely exists on the doc is always writable); `_id`, `job_id`, `_version` can never be written.
 - Search input is `re.escape`-d before entering a `$regex`.
 - Audit log (`job_audit` collection) is append-only; recorded after every successful update with before/after diff and `actor` from the `X-Actor` header (SSO proxy).
 

@@ -1,6 +1,8 @@
 """Service-layer tests: read-only, concurrency, audit, search building."""
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from app.core.errors import (
@@ -31,6 +33,28 @@ async def test_build_search_filter_all_fields_is_or(job_service, jobs_collection
     await jobs_collection.insert_one(make_job("a", status="open", owner="x"))
     filt = await job_service.build_search_filter("foo", field="all")
     assert "$or" in filt
+
+
+async def test_build_search_filter_uses_text_index_when_enabled(
+    job_service, jobs_collection, settings
+):
+    # With the wildcard text index enabled, an all-fields search must actually
+    # use $text (the index it builds) instead of a regex $or that ignores it.
+    settings.enable_text_index = True
+    await jobs_collection.insert_one(make_job("a", status="open"))
+    filt = await job_service.build_search_filter("foo bar", field="all")
+    assert filt == {"$text": {"$search": "foo bar"}}
+
+
+async def test_build_search_filter_specific_field_stays_regex_with_text_index(
+    job_service, jobs_collection, settings
+):
+    # $text can only search the whole document; a single-field search must stay
+    # on the escaped regex path even when the text index is enabled.
+    settings.enable_text_index = True
+    await jobs_collection.insert_one(make_job("a", status="open"))
+    filt = await job_service.build_search_filter("foo", field="status")
+    assert filt["status"]["$regex"] == "foo"
 
 
 async def test_build_search_filter_rejects_empty(job_service):
@@ -99,6 +123,21 @@ async def test_update_success_increments_version_and_audits(
     assert entry["changed_keys"] == ["status"]
     assert entry["before"]["status"] == "open"
     assert entry["after"]["status"] == "done"
+
+
+async def test_update_allows_doc_field_missing_from_sampled_schema(
+    job_service, jobs_collection
+):
+    # The schema is discovered by random $sample, so a rarely-present field may
+    # be absent from it. A field that genuinely exists on the target document
+    # must still be editable — the sampled schema must not gate writes alone.
+    await jobs_collection.insert_one(
+        make_job("a", version=0, status="open", notes="orig")
+    )
+    # Simulate a fresh sample that happened to miss the "notes" field.
+    job_service._schema_cache = (time.monotonic(), ["job_id", "status"])
+    result = await job_service.update_job("a", {"notes": "updated"}, 0, actor="ops")
+    assert result["notes"] == "updated"
 
 
 async def test_update_strips_forbidden_keys(job_service, jobs_collection):

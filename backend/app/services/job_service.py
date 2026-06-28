@@ -108,23 +108,29 @@ class JobService:
     ) -> dict[str, Any]:
         """Build a sanitised Mongo filter for a search query.
 
-        ``q`` is escaped so regex metacharacters are matched literally. When
-        ``field`` is ``None``/``"all"`` the filter is an ``$or`` of case-
-        insensitive regexes across all string-typed schema keys.
+        For a single ``field`` the query is escaped and matched as a case-
+        insensitive ``$regex``. For an all-fields search (``field`` is
+        ``None``/``"all"``) the filter is a ``$text`` search when the wildcard
+        text index is enabled (so the index is actually used), otherwise an
+        ``$or`` of escaped regexes across every schema key.
         """
         if q is None or not q.strip():
             raise ValidationError("Search query must not be empty")
         if len(q) > MAX_QUERY_LENGTH:
             raise ValidationError("Search query is too long")
 
-        regex = {"$regex": escape_regex(q), "$options": "i"}
         schema = await self.get_schema()
 
         if field and field != "all":
             if field not in schema:
                 raise ValidationError(f"Unknown search field {field!r}")
-            return {field: regex}
+            return {field: {"$regex": escape_regex(q), "$options": "i"}}
 
+        # All-fields search: prefer the text index when it exists.
+        if self._settings.enable_text_index:
+            return {"$text": {"$search": q}}
+
+        regex = {"$regex": escape_regex(q), "$options": "i"}
         if not schema:
             return {"job_id": regex}
         return {"$or": [{key: regex} for key in schema]}
@@ -178,13 +184,17 @@ class JobService:
         patch = strip_forbidden_keys(patch)
         if not patch:
             raise ValidationError("Patch contains no writable fields")
-        schema = await self.get_schema()
-        validate_patch_keys(patch, set(schema))
 
-        # 2. Snapshot the "before" so we can audit the diff.
+        # 2. Snapshot the "before": it is both the audit baseline and the source
+        #    of truth for which keys exist. The sampled schema is probabilistic
+        #    and can miss rarely-present fields, so a field that genuinely lives
+        #    on this document must always be writable.
         before = await self._repo.get_by_job_id(job_id)
         if before is None:
             raise NotFoundError(f"Job {job_id!r} not found")
+
+        schema = await self.get_schema()
+        validate_patch_keys(patch, set(schema) | set(before.keys()))
 
         # 3. Optimistic update.
         updated = await self._repo.update(job_id, patch, expected_version)
