@@ -34,6 +34,20 @@ class NotFoundError(AppError):
     code = "not_found"
 
 
+class UnauthorizedError(AppError):
+    """Authentication is required and was missing or invalid."""
+
+    status_code = status.HTTP_401_UNAUTHORIZED
+    code = "unauthorized"
+
+
+class RateLimitedError(AppError):
+    """Too many requests; the client is being rate limited."""
+
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    code = "rate_limited"
+
+
 class ConflictError(AppError):
     """The resource was modified concurrently (optimistic-lock conflict)."""
 

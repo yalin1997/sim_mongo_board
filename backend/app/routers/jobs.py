@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
-from app.dependencies import get_actor, get_job_service
+from app.dependencies import get_job_service, resolve_actor
 from app.models.job import JobListResponse, SchemaResponse, UpdateJobRequest
 from app.services.job_service import JobService
 
@@ -63,7 +63,7 @@ async def update_job(
     job_id: str,
     body: UpdateJobRequest,
     service: JobService = Depends(get_job_service),
-    actor: str = Depends(get_actor),
+    actor: str = Depends(resolve_actor),
 ) -> dict:
     return await service.update_job(
         job_id, body.patch, body.expected_version, actor

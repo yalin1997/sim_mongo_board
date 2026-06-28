@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -30,6 +31,15 @@ class Settings(BaseSettings):
     enable_text_index: bool = False
     actor_header: str = "X-Actor"
 
+    # Fallback username/password auth (disabled by default).
+    # When enabled, admin_username / admin_password_hash / jwt_secret are required.
+    fallback_auth_enabled: bool = False
+    admin_username: str = ""
+    admin_password_hash: str = ""  # bcrypt hash — never plaintext
+    jwt_secret: str = ""
+    jwt_ttl_hours: int = 8
+    cookie_secure: bool = True  # set False only for HTTP local/intranet testing
+
     # CORS — explicit allowlist, never "*"
     cors_allow_origins: str = "http://localhost:5173"
 
@@ -45,6 +55,26 @@ class Settings(BaseSettings):
     def cors_origins_list(self) -> list[str]:
         """Parse the comma-separated CORS allowlist into a list."""
         return [o.strip() for o in self.cors_allow_origins.split(",") if o.strip()]
+
+    @model_validator(mode="after")
+    def _require_fallback_credentials(self) -> "Settings":
+        """Refuse to start with fallback auth enabled but credentials missing."""
+        if self.fallback_auth_enabled:
+            missing = [
+                name
+                for name, value in (
+                    ("ADMIN_USERNAME", self.admin_username),
+                    ("ADMIN_PASSWORD_HASH", self.admin_password_hash),
+                    ("JWT_SECRET", self.jwt_secret),
+                )
+                if not value
+            ]
+            if missing:
+                raise ValueError(
+                    "FALLBACK_AUTH_ENABLED=true requires "
+                    + ", ".join(missing)
+                )
+        return self
 
 
 @lru_cache

@@ -1,11 +1,24 @@
 import { useState } from "react";
+import { useAuth } from "./hooks/useAuth";
 import { useSchema } from "./hooks/useSchema";
 import { useJobs } from "./hooks/useJobs";
 import { useUrlState } from "./hooks/useUrlState";
+import { LoginPage } from "./components/LoginPage";
 import { SearchBar } from "./components/SearchBar";
 import { JobTable } from "./components/JobTable";
 import { JobDetailDrawer } from "./components/JobDetailDrawer";
 import type { Job } from "./lib/types";
+
+function FullScreenSpinner() {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-app">
+      <span
+        className="h-6 w-6 animate-spin rounded-full border-2 border-slate-300 border-t-blue-500"
+        aria-label="Loading"
+      />
+    </div>
+  );
+}
 
 function DbStatusDot({ status }: { status: "loading" | "ok" | "error" }) {
   if (status === "loading") {
@@ -18,6 +31,16 @@ function DbStatusDot({ status }: { status: "loading" | "ok" | "error" }) {
 }
 
 export default function App() {
+  const { isAuthenticated, isLoading } = useAuth();
+
+  // Resolve the session before mounting the board so its data hooks
+  // (useSchema/useJobs) never fire while unauthenticated.
+  if (isLoading) return <FullScreenSpinner />;
+  if (!isAuthenticated) return <LoginPage />;
+  return <Board />;
+}
+
+function Board() {
   const { state, update } = useUrlState();
   const schemaQuery = useSchema();
   const jobsQuery = useJobs(state);

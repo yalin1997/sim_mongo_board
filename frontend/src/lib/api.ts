@@ -24,6 +24,10 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
+    // Send/store the httpOnly auth cookie even when the API is cross-origin
+    // (prod with VITE_API_BASE_URL). Same-origin dev via the Vite proxy is
+    // unaffected.
+    credentials: "include",
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     ...init,
   });
@@ -76,4 +80,16 @@ export const api = {
 
   getAudit: (jobId: string) =>
     request<AuditEntry[]>(`/api/jobs/${encodeURIComponent(jobId)}/audit`),
+
+  // --- Fallback auth ---------------------------------------------------------
+
+  login: (username: string, password: string) =>
+    request<{ actor: string }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    }),
+
+  logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+
+  me: () => request<{ actor: string }>("/api/auth/me"),
 };
